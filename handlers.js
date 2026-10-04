@@ -488,14 +488,27 @@ function handleExport() {
     .map(normalize)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const rows = [
-    ["Дата", "Интервалы", "Обед", "На работе", "Отработано", "Баланс"],
-    ...list.map(e => [
-      e.date,
-      e.intervals.map(i => `${displayTime(i.start)}-${displayTime(i.end)}`).join(", "),
-      fmt(e.lunch), fmt(e.gross), fmt(e.net), signed(e.balance)
-    ])
-  ];
+  const header = ["Дата", "Интервалы", "Обед", "На работе", "Отработано", "Баланс"];
+
+  const dataRows = list.map(e => [
+    e.date,
+    e.intervals.map(i => `${displayTime(i.start)}-${displayTime(i.end)}`).join(", "),
+    fmt(e.lunch), fmt(e.gross), fmt(e.net), signed(e.balance)
+  ]);
+
+  const months = [...new Set(list.map(e => e.date.slice(0, 7)))];
+  const summaryRows = [];
+
+  for (const m of months) {
+    const entries = list.filter(e => e.date.startsWith(m));
+    const total = entries.reduce((s, e) => s + e.net, 0);
+    const avg = entries.length ? total / entries.length : 0;
+    const label = `${m} — итого`;
+    summaryRows.push([label, "", "", "", fmt(total), ""]);
+    summaryRows.push([`${m} — среднее/день`, "", "", "", fmt(avg), ""]);
+  }
+
+  const rows = [header, ...dataRows, [], ...summaryRows];
 
   const csv =
     "\uFEFF" +
