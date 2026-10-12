@@ -5,6 +5,10 @@ export function pad(n) {
 export function displayTime(t) {
   if (!t) return "—";
   const s = String(t);
+  if (/T.*(Z|[+-]\d{2}:\d{2})$/.test(s)) {
+    const d = new Date(s);
+    return Number.isFinite(d.getTime()) ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : "—";
+  }
   return s.includes("T") ? s.split("T")[1] : s;
 }
 
@@ -22,7 +26,7 @@ export function withSeconds(hm) {
 
 export function combineStamp(date, hm) {
   const time = withSeconds(hm);
-  return date && time ? `${date}T${time}` : time;
+  return date && time ? new Date(`${date}T${time}`).toISOString() : time;
 }
 
 export function fmt(x) {
@@ -57,3 +61,6 @@ export function fmtTimer(seconds) {
 }
 
 export const $ = id => document.getElementById(id);
+export function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}

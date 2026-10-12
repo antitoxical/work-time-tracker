@@ -1,6 +1,8 @@
 import { $, pad, fmt, signed, fmtHuman } from "./utils.js";
-import { getData, setData, getSettings, save } from "./storage.js";
+import { getData, setData, getSettings, save, withStoreLock } from "./storage.js";
 import { today } from "./time.js";
+import { openEdit, renderEditIntervals } from "./handlers.js";
+import { renderAll } from "./render.js";
 import { normalize } from "./normalize.js";
 
 let calendar = null;
@@ -68,7 +70,7 @@ export function initCalendarView() {
     const markBtn = $("calMarkDay");
     if (markBtn) markBtn.onclick = () => {
       if (!selectedDate) return;
-      markDayAsWorked(selectedDate);
+      void withStoreLock(()=>markDayAsWorked(selectedDate));
     };
 
   } catch (e) {
@@ -95,22 +97,22 @@ function getCalendarEvents() {
         title: "Рабочий",
         start: entry.date,
         color: "rgba(142, 142, 147, 0.12)",
-        textColor: "#8e8e93",
+        textColor: "var(--text-secondary)",
         borderColor: "rgba(142, 142, 147, 0.25)",
         classNames: ["fc-event-zero"],
       });
     } else {
       const n = normalize(entry);
       const mins = n.net;
-      const h = Math.floor(mins / 60);
-      const m = mins % 60;
+      const h = Math.floor(Math.round(mins) / 60);
+      const m = Math.round(mins) % 60;
       const isOk = mins >= settings.norm;
 
       events.push({
         title: `${h}:${pad(m)}`,
         start: entry.date,
         color: isOk ? "rgba(52, 199, 89, 0.15)" : "rgba(255, 149, 0, 0.15)",
-        textColor: isOk ? "#1a7d37" : "#c77c00",
+        textColor: isOk ? "var(--success)" : "var(--amber)",
         borderColor: isOk ? "rgba(52, 199, 89, 0.3)" : "rgba(255, 149, 0, 0.3)",
         classNames: [isOk ? "fc-event-ok" : "fc-event-warn"],
         extendedProps: {
@@ -132,6 +134,7 @@ export function renderCalendarGrid() {
   if (calendar) {
     calendar.removeAllEvents();
     calendar.addEventSource(getCalendarEvents());
+    if (selectedDate && !$("calDayDetail").classList.contains("hidden")) showDayDetail(selectedDate);
   }
 }
 
@@ -201,7 +204,7 @@ function showDayDetail(dateStr) {
           </div>
           <div class="cal-detail-row">
             <span class="cal-detail-label">Баланс за день</span>
-            <span class="cal-detail-value">${n.balance >= 0 ? '+' : ''}${fmtHuman(Math.abs(n.balance))}</span>
+            <span class="cal-detail-value">${signed(n.balance)}</span>
           </div>
           `}
           <div class="cal-detail-actions">
@@ -216,56 +219,23 @@ function showDayDetail(dateStr) {
 
     content.querySelectorAll(".cal-edit-btn").forEach(btn => {
       btn.onclick = () => {
-        const e = getData().find(x => String(x.id) === String(btn.dataset.id));
-        if (!e) return;
-        $("editId").value = e.id;
-        $("editDate").value = e.date;
-        $("editLunch").value = Number(e.lunch) || 0;
-        const ints = Array.isArray(e.intervals) && e.intervals.length
-          ? e.intervals
-          : [{ start: e.start, end: e.end }];
-        renderEditIntervals(ints);
-        $("editModal").classList.remove("hidden");
+        openEdit(btn.dataset.id);
       };
     });
 
     content.querySelectorAll(".cal-del-btn").forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = () => void withStoreLock(() => {
         if (!confirm("Удалить эту запись?")) return;
         setData(getData().filter(x => String(x.id) !== String(btn.dataset.id)));
         save();
+        renderAll();
         showDayDetail(dateStr);
         renderCalendarGrid();
-      };
+      });
     });
   } catch (e) {
     console.warn("Day detail error:", e);
   }
-}
-
-function renderEditIntervals(ints) {
-  $("editIntervals").innerHTML =
-    ints.map((i) =>
-      `<div class="edit-row">
-        <label>Начало<input type="time" class="edit-start" value="${timeInputValue(i.start)}"></label>
-        <label>Конец<input type="time" class="edit-end" value="${timeInputValue(i.end)}"></label>
-        <button type="button" class="ghost remove-interval">✕</button>
-      </div>`
-    ).join("");
-
-  document.querySelectorAll(".remove-interval").forEach(btn => {
-    btn.onclick = () => {
-      const rows = [...document.querySelectorAll(".edit-row")];
-      if (rows.length <= 1) { alert("Должен остаться хотя бы один интервал."); return; }
-      btn.closest(".edit-row")?.remove();
-    };
-  });
-}
-
-function timeInputValue(t) {
-  if (!t) return "";
-  const s = String(t);
-  return s.includes("T") ? s.split("T")[1].slice(0, 5) : s.slice(0, 5);
 }
 
 function openAddForDate(dateStr) {
@@ -280,6 +250,7 @@ function openQuickAdd(dateStr) {
   $("editId").value = "";
   $("editDate").value = dateStr;
   $("editLunch").value = "60";
+  $("editDeductLunch").checked = true;
 
   renderEditIntervals([{ start: "", end: "" }]);
 
@@ -287,7 +258,7 @@ function openQuickAdd(dateStr) {
   modal.classList.remove("hidden");
 
   const titleEl = modal.querySelector("h2");
-  if (titleEl) titleEl.textContent = `${DAYS[(d.getDay() + 6) % 7]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  if (titleEl) titleEl.textContent = `${DAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 
   const startInput = modal.querySelector(".edit-start");
   if (startInput) setTimeout(() => startInput.focus(), 100);
@@ -304,7 +275,7 @@ function markDayAsWorked(dateStr) {
 
   const stamp = dateStr + "T00:00:00";
   getData().push({
-    id: Date.now() + Math.random(),
+    id: crypto.randomUUID(),
     date: dateStr,
     start: stamp,
     end: stamp,
@@ -315,6 +286,7 @@ function markDayAsWorked(dateStr) {
   });
 
   save();
+  renderAll();
   renderCalendarGrid();
   showDayDetail(dateStr);
 }

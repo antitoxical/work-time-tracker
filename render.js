@@ -1,4 +1,4 @@
-import { $, pad, fmt, signed, fmtHuman, fmtTimer, displayTime } from "./utils.js";
+import { $, pad, fmt, signed, fmtHuman, fmtTimer, displayTime, escapeHTML } from "./utils.js";
 import { getData, getSettings } from "./storage.js";
 import { today, minBetween, periodBounds, inBounds } from "./time.js";
 import {
@@ -77,7 +77,7 @@ export function renderToday() {
 
     $("statusBadge").textContent = a.onLunch ? "На обеде" : "Работаю";
     $("statusBadge").className = `badge ${a.onLunch ? "lunch" : "working"}`;
-    $("timerCaption").textContent = a.onLunch ? "Обед идёт" : "Рабочий день идёт";
+    $("timerCaption").textContent = a.onLunch ? "Таймер работы на паузе" : "Считается время работы";
     $("startBtn").disabled = true;
     $("startBtn").textContent = "▶ Начать работу";
     $("lunchBtn").disabled = false;
@@ -135,63 +135,13 @@ function renderIntervals() {
 
   $("todayEmpty").style.display = "none";
 
-  const ints = e.intervals || [];
-  const items = [];
-  let lunchAdded = false;
-
-  for (let n = 0; n < ints.length; n++) {
-    const iv = ints[n];
-    const endTime = iv.end ? displayTime(iv.end).slice(0, 5) : "сейчас";
-    const dur = iv.end
-      ? fmt(minBetween(iv.start, iv.end, e.date))
-      : (e.onLunch ? "—" : "Идёт");
-
-    items.push(
-      `<div class="interval-item">
-        <div>
-          <b>Работа</b>
-          <small>${displayTime(iv.start).slice(0, 5)} — ${endTime}</small>
-        </div>
-        <b>${dur}</b>
-      </div>`
-    );
-
-    const next = ints[n + 1];
-    if (next && iv.end) {
-      const gapStart = iv.end;
-      const gapEnd = next.start;
-
-      const isLunch =
-        (e.lunchStart &&
-          displayTime(gapStart) === displayTime(e.lunchStart)) ||
-        (!e.lunchStart && e.lunch > 0 && !lunchAdded);
-
-      if (isLunch) {
-        lunchAdded = true;
-        items.push(
-          `<div class="interval-item">
-            <div>
-              <b>Обед</b>
-              <small>${displayTime(gapStart).slice(0, 5)} — ${displayTime(gapEnd).slice(0, 5)}</small>
-            </div>
-            <b>${fmt(minBetween(gapStart, gapEnd, e.date))}</b>
-          </div>`
-        );
-      }
-    }
-  }
-
-  if (e.onLunch && !lunchAdded) {
-    items.push(
-      `<div class="interval-item">
-        <div>
-          <b>Обед</b>
-          <small>${displayTime(e.lunchStart).slice(0, 5)} — сейчас</small>
-        </div>
-        <b>Идёт</b>
-      </div>`
-    );
-  }
+  const ints = e.intervals?.length ? e.intervals : [{start:e.start,end:e.end}];
+  const events = ints.map(iv=>({...iv,label:"Работа"}));
+  for (const pause of e.breaks || []) events.push({...pause,label:"Обед"});
+  if(e.onLunch && e.lunchStart) events.push({start:e.lunchStart,end:null,label:"Обед"});
+  events.sort((a,b)=>new Date(a.start)-new Date(b.start));
+  const items=events.map(iv=>`<div class="interval-item"><div><b>${iv.label}</b><small>${displayTime(iv.start).slice(0,5)} — ${iv.end?displayTime(iv.end).slice(0,5):"сейчас"}</small></div><b>${iv.end?fmt(minBetween(iv.start,iv.end,e.date)):"Идёт"}</b></div>`);
+  if(e.deductedLunch>0) items.push(`<div class="interval-item"><div><b>Обед внутри интервалов</b><small>Вычитается из рабочего времени</small></div><b>${fmt(e.deductedLunch)}</b></div>`);
 
   box.innerHTML = items.join("");
 }
@@ -207,16 +157,16 @@ export function renderTable() {
   $("rows").innerHTML =
     list.map(e =>
       `<tr>
-        <td>${e.date.split("-").reverse().join(".")}</td>
-        <td>${e.start.slice(0, 5)}</td>
-        <td>${e.end.slice(0, 5)}</td>
-        <td>${fmt(e.lunch)}</td>
-        <td>${fmt(e.gross)}</td>
-        <td class="net">${fmt(e.net)}</td>
-        <td>${signed(e.balance)}</td>
-        <td>
-          <button class="ghost edit" data-id="${e.id}">✎</button>
-          <button class="ghost del" data-id="${e.id}">✕</button>
+        <td data-label="Дата">${e.date.split("-").reverse().join(".")}</td>
+        <td data-label="Начало">${e.start.slice(0, 5)}</td>
+        <td data-label="Конец">${e.end.slice(0, 5)}</td>
+        <td data-label="Обед">${fmt(e.lunch)}</td>
+        <td data-label="Интервалы">${fmt(e.gross)}</td>
+        <td data-label="Отработано" class="net">${fmt(e.net)}</td>
+        <td data-label="Баланс">${signed(e.balance)}</td>
+        <td data-label="Действия">
+          <button aria-label="Изменить запись" class="ghost edit" data-id="${escapeHTML(e.id)}">✎</button>
+          <button aria-label="Удалить запись" class="ghost del" data-id="${escapeHTML(e.id)}">✕</button>
         </td>
       </tr>`
     ).join("");
@@ -229,20 +179,24 @@ export function renderStats() {
   const [a, b] = periodBounds($("period").value);
 
   const list = getData()
-    .filter(e => !e.active && inBounds(e.date, a, b))
-    .map(normalize);
+    .filter(e => inBounds(e.date, a, b))
+    .map(normalize)
+    .sort((a,b)=>a.date.localeCompare(b.date));
 
   const net = list.reduce((s, e) => s + e.net, 0);
   const req = requiredMinutes(a, b);
-  const avg = list.length ? net / list.length : 0;
+  const days = new Set(list.map(e=>e.date)).size;
+  const avg = days ? net / days : 0;
+  const elapsedEnd = new Date(Math.min(b.getTime(),new Date().getTime()));
+  const elapsedReq = requiredMinutes(a,elapsedEnd);
 
-  $("sDays").textContent = list.length;
+  $("sDays").textContent = days;
   $("sNet").textContent = fmtHuman(net);
   $("sAvg").textContent = fmtHuman(avg);
-  $("sBalance").textContent = signed(net - req);
+  $("sBalance").textContent = signed(net - elapsedReq);
   $("requiredNorm").textContent = fmtHuman(req);
   $("requiredNormHint").textContent =
-    `Календарная норма: ${settings.workDays.length} рабочих дней в неделю`;
+    `К текущей дате: ${fmtHuman(elapsedReq)} · План: ${settings.workDays.length} рабочих дней в неделю`;
 
   // Summary text
   const summaryEl = $("statsSummary");
@@ -253,19 +207,27 @@ export function renderStats() {
       const parts = [];
       parts.push(`Итого отработано ${fmtHuman(net)}`);
       parts.push(`в среднем ${fmtHuman(avg)} в день`);
-      if (net >= req) {
-        parts.push(`переработка ${fmtHuman(net - req)}`);
+      if (net >= elapsedReq) {
+        parts.push(`переработка ${fmtHuman(net - elapsedReq)}`);
       } else {
-        parts.push(`недоработка ${fmtHuman(req - net)}`);
+        parts.push(`недоработка ${fmtHuman(elapsedReq - net)}`);
       }
       summaryEl.textContent = parts.join(" · ");
     }
   }
 
-  drawChart(list);
+  const buckets=new Map();
+  const yearly=$("period").value==="year";
+  for(const entry of list) {
+    const key=yearly?entry.date.slice(0,7):entry.date;
+    const bucket=buckets.get(key) || {date:key,net:0};
+    bucket.net+=entry.net;buckets.set(key,bucket);
+  }
+  drawChart([...buckets.values()].sort((a,b)=>a.date.localeCompare(b.date)),yearly);
+
 }
 
-function drawChart(list) {
+function drawChart(list, yearly = false) {
   const settings = getSettings();
   const c = $("chart");
   const ctx = c.getContext("2d");
@@ -291,8 +253,9 @@ function drawChart(list) {
     return;
   }
 
-  const max = Math.max(settings.norm, ...list.map(e => e.net), 60);
-  const px = 30;
+  const chartNorm = yearly ? 0 : settings.norm;
+  const max = Math.max(chartNorm, ...list.map(e => e.net), 60);
+  const px = 46;
   const py = 20;
   const base = h - 35;
   const uw = w - px * 2;
@@ -305,7 +268,7 @@ function drawChart(list) {
   list.forEach((e, i) => {
     const bh = e.net / max * (h - py - 55);
     const x = px + i * step + step * 0.2;
-    const bw = Math.max(8, step * 0.6);
+    const bw = Math.max(1, step * 0.65);
 
     ctx.fillStyle = barGrad;
     ctx.beginPath();
@@ -315,10 +278,28 @@ function drawChart(list) {
     ctx.fillStyle = textColor;
     ctx.font = "10px Inter, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(e.date.slice(8), x + bw / 2, base + 17);
+    if(list.length<=12 || i%Math.ceil(list.length/12)===0) {
+      const label=yearly?e.date.slice(5):e.date.slice(8);
+      ctx.fillText(label, x+bw/2, base+17);
+    }
   });
 
-  const ny = base - settings.norm / max * (h - py - 55);
+  ctx.fillStyle=textColor;
+  ctx.textAlign="right";
+  ctx.font="11px sans-serif";
+  for(let i=0;i<=4;i++) {
+    const minutes=max*i/4;
+    ctx.fillText(`${Math.round(minutes/60)} ч`,px-8,base-minutes/max*(h-py-55)+4);
+  }
+  c.onmousemove=event=>{
+    const rect=c.getBoundingClientRect();
+    const index=Math.floor((event.clientX-rect.left-px)/step);
+    c.title=list[index]?`${list[index].date}: ${fmtHuman(list[index].net)}`:"";
+  };
+  if(yearly) return;
+  const ny = base - chartNorm / max * (h - py - 55);
+  ctx.textAlign="left";
+  ctx.fillText(`Норма ${fmt(chartNorm)}`,px+4,Math.max(12,ny-6));
 
   ctx.strokeStyle = lineColor;
   ctx.lineWidth = 1.5;

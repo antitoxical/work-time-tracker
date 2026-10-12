@@ -36,8 +36,8 @@ test("old format midnight crossing", () => {
   assert.equal(diffSec("23:00", "01:00", "2024-01-15"), 7200);
 });
 
-test("full timestamp negative diff adds 86400", () => {
-  assert.equal(diffSec("2024-01-15T23:00:00", "2024-01-15T01:00:00"), 7200);
+test("dated timestamps never imply midnight rollover", () => {
+  assert.equal(diffSec("2024-01-15T23:00:00", "2024-01-15T01:00:00"), 0);
 });
 
 test("invalid input returns 0", () => {
@@ -124,15 +124,15 @@ test("3 intervals → net = sum", () => {
 
 console.log("\n=== normalize (finish during lunch) ===");
 
-test("finish during lunch: net = gross - lunch", () => {
+test("finish during tracked lunch: work stays unchanged", () => {
   const e = {
-    date: "2024-01-15", lunch: 30,
+    date: "2024-01-15", lunch: 30, deductedLunch: 0,
     intervals: [{ start: "2024-01-15T09:00:00", end: "2024-01-15T12:00:00" }]
   };
   const n = normalize(e);
   assert.equal(n.gross, 180);
   assert.equal(n.lunch, 30);
-  assert.equal(n.net, 150);
+  assert.equal(n.net, 180);
 });
 
 console.log("\n=== normalize (edge cases) ===");
@@ -187,13 +187,8 @@ test("on lunch: open interval gives 0 gross", () => {
     onLunch: true, lunchStart: "2024-01-15T12:00:00",
     intervals: [{ start: "2024-01-15T09:00:00", end: "2024-01-15T12:00:00" }]
   };
-  const ints = [...(e.intervals || [])];
-  let gross = 0;
-  for (const i of ints) {
-    if (!i?.start) continue;
-    if (i.end) gross += diffSec(i.start, i.end, e.date) / 60;
-    else if (!e.onLunch) gross += 999;
-  }
+  const { gross, net } = liveNormalized(e);
+  assert.equal(net,180);
   assert.equal(gross, 180);
 });
 
@@ -246,24 +241,24 @@ test("withSeconds", () => {
 });
 
 test("combineStamp", () => {
-  assert.equal(combineStamp("2024-01-15", "09:30"), "2024-01-15T09:30:00");
-  assert.equal(combineStamp("2024-01-15", "09:30:45"), "2024-01-15T09:30:45");
+  assert.equal(combineStamp("2024-01-15", "09:30"), new Date("2024-01-15T09:30:00").toISOString());
+  assert.equal(combineStamp("2024-01-15", "09:30:45"), new Date("2024-01-15T09:30:45").toISOString());
   assert.equal(combineStamp("", "09:30"), "09:30:00");
   assert.equal(combineStamp("2024-01-15", ""), "");
 });
 
 test("fmt", () => {
-  assert.equal(fmt(0), "0ч 00м");
-  assert.equal(fmt(60), "1ч 00м");
-  assert.equal(fmt(90), "1ч 30м");
-  assert.equal(fmt(480), "8ч 00м");
-  assert.equal(fmt(-5), "0ч 00м");
+  assert.equal(fmt(0), "0:00");
+  assert.equal(fmt(60), "1:00");
+  assert.equal(fmt(90), "1:30");
+  assert.equal(fmt(480), "8:00");
+  assert.equal(fmt(-5), "0:00");
 });
 
 test("signed", () => {
-  assert.equal(signed(60), "+1ч 00м");
-  assert.equal(signed(-60), "−1ч 00м");
-  assert.equal(signed(0), "+0ч 00м");
+  assert.equal(signed(60), "+1:00");
+  assert.equal(signed(-60), "−1:00");
+  assert.equal(signed(0), "+0:00");
 });
 
 test("fmtTimer", () => {
@@ -306,16 +301,16 @@ test("parseTimeToSec", () => {
 console.log("\n=== Night shift ===");
 
 test("22:00-06:00 = 8h", () => {
-  assert.equal(minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-15", "06:00")), 480);
+  assert.equal(minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-16", "06:00")), 480);
 });
 
 test("lunch=480 allowed for 8h shift", () => {
-  const gross = minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-15", "06:00"));
+  const gross = minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-16", "06:00"));
   assert.ok(480 <= gross);
 });
 
 test("lunch=481 rejected for 8h shift", () => {
-  const gross = minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-15", "06:00"));
+  const gross = minBetween(combineStamp("2024-01-15", "22:00"), combineStamp("2024-01-16", "06:00"));
   assert.ok(481 > gross);
 });
 

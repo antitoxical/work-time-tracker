@@ -1,6 +1,6 @@
 import { $, pad, fmt, signed, timeInputValue, combineStamp, displayTime } from "./utils.js";
-import { getData, setData, getSettings, setSettings, save } from "./storage.js";
-import { today, stamp, minBetween, parseTimeToSec, parseStamp } from "./time.js";
+import { getData, setData, getSettings, setSettings, save, exportBackup, importBackup, withStoreLock, recoveryCopies, recoveryCopy, backupBeforeClear } from "./storage.js";
+import { today, stamp, minBetween, parseStamp, diffSec, dateKey } from "./time.js";
 import { normalize } from "./normalize.js";
 import {
   active,
@@ -13,44 +13,33 @@ import {
   renderToday
 } from "./render.js";
 
+let editingVersion = null;
+
 function renderCalendarGrid() {
   if (window._renderCalendarGrid) window._renderCalendarGrid();
 }
 
-export function fixStaleActive() {
-  const todayStr = today();
-  let changed = false;
+function endStamp(date, raw, nextDay) {
+  const d = new Date(`${date}T12:00:00`);
+  if (nextDay) d.setDate(d.getDate()+1);
+  const day = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  return combineStamp(day,raw);
+}
 
-  for (const e of getData()) {
-    if (!e.active || e.date === todayStr) continue;
-
-    const current = e.intervals?.find(i => i.start && !i.end);
-    if (current) current.end = e.date + "T23:59:59";
-
-    e.end = e.intervals?.at(-1)?.end || e.start;
-    e.active = false;
-    e.onLunch = false;
-    e.lunchStart = null;
-    changed = true;
-  }
-
-  if (changed) save();
+function deleteFromHistory(btn) {
+  if(!confirm("Удалить эту запись?")) return;
+  setData(getData().filter(x=>String(x.id)!==String(btn.dataset.id)));
+  save();renderAll();renderCalendarGrid();
 }
 
 export function setupHandlers() {
-  const data = getData;
 
   // Delete + Edit from table
   document.addEventListener("click", ev => {
-    const btn = ev.target.closest(".del");
-    if (btn) {
-      if (!confirm("Удалить эту запись?")) return;
-      setData(getData().filter(x => String(x.id) !== String(btn.dataset.id)));
-      save();
-      renderAll();
+    if(ev.target.closest(".del")) {
+      void withStoreLock(()=>deleteFromHistory(ev.target.closest(".del")));
       return;
     }
-
     const editBtn = ev.target.closest(".edit");
     if (editBtn) {
       openEdit(editBtn.dataset.id);
@@ -64,30 +53,60 @@ export function setupHandlers() {
 
   $("addIntervalBtn").onclick = () => {
     const rows = [...document.querySelectorAll(".edit-row")];
-    const ints = rows.map(row => ({
-      start: row.querySelector(".edit-start").value,
-      end: row.querySelector(".edit-end").value
-    }));
+    const ints = rows.map(row => {
+      const date=row.querySelector(".edit-start-date").value || $("editDate").value;
+      const startRaw=row.querySelector(".edit-start").value;
+      const endRaw=row.querySelector(".edit-end").value;
+      return { start:startRaw?combineStamp(date,startRaw):"", end:endRaw?endStamp(date,endRaw,row.querySelector(".edit-next-day").checked):"" };
+    });
     ints.push({ start: "", end: "" });
     renderEditIntervals(ints);
   };
 
-  $("editForm").onsubmit = handleEditSubmit;
+  $("editDate").onfocus=()=>{$("editDate").dataset.previous=$("editDate").value;};
+  $("editDate").onchange=()=>{
+    const previous=$("editDate").dataset.previous;
+    if(previous) {
+      const offset=(Date.parse($("editDate").value)-Date.parse(previous))/86400000;
+      for(const input of document.querySelectorAll(".edit-start-date")) {
+        const d=new Date(`${input.value}T12:00:00`);d.setDate(d.getDate()+offset);input.value=dateKey(d);
+      }
+    }
+    $("editDate").dataset.previous=$("editDate").value;
+  };
+  $("editForm").onsubmit = ev => {ev.preventDefault();void withStoreLock(()=>handleEditSubmit(ev));};
 
   // Manual form
-  $("manualForm").onsubmit = handleManualSubmit;
+  $("manualForm").onsubmit = ev => {ev.preventDefault();void withStoreLock(()=>handleManualSubmit(ev));};
 
   // Main actions
-  $("startBtn").onclick = handleStart;
-  $("lunchBtn").onclick = handleLunch;
-  $("finishBtn").onclick = handleFinish;
+  $("startBtn").onclick = () => void withStoreLock(handleStart);
+  $("lunchBtn").onclick = () => void withStoreLock(handleLunch);
+  $("finishBtn").onclick = () => void withStoreLock(handleFinish);
 
   // Settings
   $("settingsBtn").onclick = openSettings;
   $("closeSettings").onclick = () => $("settingsModal").classList.add("hidden");
-  $("saveSettings").onclick = handleSaveSettings;
-  $("clearBtn").onclick = handleClear;
+  $("saveSettings").onclick = () => void withStoreLock(handleSaveSettings);
+  $("clearBtn").onclick = () => void withStoreLock(handleClear);
   $("exportBtn").onclick = handleExport;
+  function downloadBackup(text,name) {
+    const url=URL.createObjectURL(new Blob([text],{type:"application/json"}));
+    const link=document.createElement("a");link.href=url;link.download=name;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  $("backupBtn").onclick = ()=>downloadBackup(exportBackup(),"work-time-backup.json");
+  $("downloadRecovery").onclick = ()=>{
+    const id=$("recoveryCopies").value;
+    if(id) downloadBackup(recoveryCopy(id),`work-time-recovery-${id}.json`);
+  };
+  $("importBackup").onchange = async ev => {
+    const file=ev.target.files[0]; if(!file) return;
+    if(!confirm("Восстановить историю из файла? Текущая копия будет сохранена отдельно.")) return;
+    try { const text=await file.text(); if(await withStoreLock(()=>importBackup(text))) { renderAll();renderCalendarGrid(); } }
+    catch(error) {alert(`Не удалось восстановить: ${error.message}`);}
+    ev.target.value="";
+  };
 
   // Period / Month
   $("period").onchange = renderStats;
@@ -139,10 +158,13 @@ export function setupHandlers() {
   });
 }
 
-function openEdit(id) {
+export function openEdit(id) {
   const e = getData().find(x => String(x.id) === String(id));
   if (!e) return;
 
+  editingVersion=e._updatedAt;
+  $("editModal").querySelector("h2").textContent = "Изменить запись";
+  $("editDeductLunch").checked = (e.deductedLunch || 0) > 0;
   $("editId").value = e.id;
   $("editDate").value = e.date;
   $("editLunch").value = Number(e.lunch) || 0;
@@ -156,7 +178,7 @@ function openEdit(id) {
   $("editModal").classList.remove("hidden");
 }
 
-function renderEditIntervals(ints) {
+export function renderEditIntervals(ints) {
   $("editIntervals").innerHTML =
     ints.map((i, n) =>
       `<div class="edit-row">
@@ -168,7 +190,9 @@ function renderEditIntervals(ints) {
           Конец
           <input type="time" class="edit-end" value="${timeInputValue(i.end)}">
         </label>
-        <button type="button" class="ghost remove-interval">✕</button>
+        <button type="button" class="ghost remove-interval" aria-label="Удалить интервал">✕</button>
+        <label class="interval-date">Дата интервала<input type="date" class="edit-start-date" value="${i.start && i.start.includes('T') ? dateKey(new Date(i.start)) : $("editDate").value}"></label>
+        <label class="checkbox-label overnight"><input type="checkbox" class="edit-next-day" ${i.end && parseStamp(i.end) >= parseStamp(i.start) && new Date(i.end).getDate() !== new Date(i.start).getDate() ? 'checked' : ''}> Конец на следующий день</label>
       </div>`
     ).join("");
 
@@ -194,7 +218,8 @@ function handleEditSubmit(ev) {
   const id = $("editId").value;
   const isEdit = !!id;
   const obj = isEdit ? getData().find(x => String(x.id) === String(id)) : null;
-  if (isEdit && !obj) return;
+  if (isEdit && !obj) {alert("Запись удалена в другой вкладке.");return;}
+  if (obj && obj._updatedAt!==editingVersion && !confirm("Запись изменена в другой вкладке или устройстве. Сохранить поверх новой версии? Предыдущая копия останется в резервных копиях.")) return;
 
   const date = $("editDate").value;
   if (!date) { alert("Укажите дату."); return; }
@@ -206,29 +231,17 @@ function handleEditSubmit(ev) {
     const startRaw = row.querySelector(".edit-start").value;
     const endRaw = row.querySelector(".edit-end").value;
 
-    if (!startRaw || !endRaw) {
+    if (!startRaw || (!endRaw && !(obj?.active && !obj.onLunch && row === rows.at(-1)))) {
       alert("Укажите начало и конец каждого интервала.");
       return;
     }
 
-    const start = combineStamp(date, startRaw);
-    const end = combineStamp(date, endRaw);
+    const intervalDate=row.querySelector(".edit-start-date").value || date;
+    const start = combineStamp(intervalDate, startRaw);
+    const end = endRaw ? endStamp(intervalDate, endRaw, row.querySelector(".edit-next-day").checked) : null;
 
-    if (!Number.isFinite(parseTimeToSec(start)) || !Number.isFinite(parseTimeToSec(end))) {
-      alert("Некорректное время.");
-      return;
-    }
-
-    const startSec = parseTimeToSec(start);
-    const endSec = parseTimeToSec(end);
-
-    if (endSec <= startSec) {
-      alert(`Конец должен быть позже начала (${startRaw} → ${endRaw}).`);
-      return;
-    }
-
-    if (endSec - startSec < 1) {
-      alert("Интервал слишком короткий (минимум1 минута).");
+    if (end && diffSec(start,end) < 60) {
+      alert("Конец должен быть позже начала минимум на минуту. Для ночной смены отметьте следующий день.");
       return;
     }
 
@@ -238,11 +251,11 @@ function handleEditSubmit(ev) {
   if (!ints.length) { alert("Добавьте хотя бы один интервал."); return; }
 
   // Check overlapping intervals
-  const sorted = [...ints].sort((a, b) => parseTimeToSec(a.start) - parseTimeToSec(b.start));
+  const sorted = [...ints].sort((a, b) => parseStamp(a.start) - parseStamp(b.start));
   for (let i = 1; i < sorted.length; i++) {
-    const prevEnd = parseTimeToSec(sorted[i - 1].end);
-    const currStart = parseTimeToSec(sorted[i].start);
-    if (currStart < prevEnd) {
+    const prevEnd = parseStamp(sorted[i - 1].end);
+    const currStart = parseStamp(sorted[i].start);
+    if (!sorted[i - 1].end || currStart < prevEnd) {
       const prevIdx = ints.indexOf(sorted[i - 1]) + 1;
       const currIdx = ints.indexOf(sorted[i]) + 1;
       alert(`Интервалы ${prevIdx} и ${currIdx} пересекаются.`);
@@ -250,10 +263,12 @@ function handleEditSubmit(ev) {
     }
   }
 
+  ints.splice(0,ints.length,...sorted);
   const lunch = Math.max(0, Number($("editLunch").value) || 0);
+  const deductedLunch = $("editDeductLunch").checked ? lunch : 0;
   const gross = ints.reduce((sum, i) => sum + minBetween(i.start, i.end), 0);
 
-  if (lunch > gross) {
+  if (deductedLunch > gross && !ints.some(i=>!i.end)) {
     alert("Обед не может быть больше рабочего времени.");
     return;
   }
@@ -271,21 +286,24 @@ function handleEditSubmit(ev) {
     obj.date = date;
     obj.intervals = ints;
     obj.lunch = lunch;
+    obj.deductedLunch = deductedLunch;
+    obj.isZeroDay = false;
+    obj.breaks = [];
     obj.start = ints[0].start;
     obj.end = ints.at(-1).end;
-    obj.active = false;
+    obj.active = ints.some(i=>!i.end);
     delete obj.onLunch;
     delete obj.lunchStart;
   } else {
     getData().push({
-      id: Date.now() + Math.random(),
-      date, start: ints[0].start, end: ints.at(-1).end, lunch,
+      id: crypto.randomUUID(),
+      date, start: ints[0].start, end: ints.at(-1).end, lunch, deductedLunch,
       intervals: ints,
       active: false
     });
   }
 
-  save();
+  if (!save()) return;
   closeEdit();
   renderAll();
   renderCalendarGrid();
@@ -305,23 +323,10 @@ function handleManualSubmit(ev) {
   }
 
   const start = combineStamp(date, startRaw);
-  const end = combineStamp(date, endRaw);
+  const end = endStamp(date, endRaw, $("mNextDay").checked);
 
-  const startSec = parseTimeToSec(start);
-  const endSec = parseTimeToSec(end);
-
-  if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) {
-    alert("Некорректное время.");
-    return;
-  }
-
-  if (endSec <= startSec) {
-    alert("Конец должен быть позже начала.");
-    return;
-  }
-
-  if (endSec - startSec < 1) {
-    alert("Интервал слишком короткий (минимум1 минута).");
+  if (diffSec(start,end) < 60) {
+    alert("Конец должен быть позже начала минимум на минуту. Для ночной смены отметьте следующий день.");
     return;
   }
 
@@ -332,7 +337,8 @@ function handleManualSubmit(ev) {
     return;
   }
 
-  const existing = getData().find(x => x.date === date && !x.active);
+  const existing = getData().find(x => x.date === date);
+  if (existing?.active) { alert("За эту дату уже идёт смена. Завершите или измените её."); return; }
 
   if (existing) {
     if (!confirm("За эту дату уже есть запись. Заменить её?")) return;
@@ -340,13 +346,13 @@ function handleManualSubmit(ev) {
   }
 
   getData().push({
-    id: Date.now() + Math.random(),
-    date, start, end, lunch,
+    id: crypto.randomUUID(),
+    date, start, end, lunch, deductedLunch: lunch,
     intervals: [{ start, end }],
     active: false
   });
 
-  save();
+  if (!save()) return;
   $("manualForm").reset();
   $("mLunch").value = 60;
   renderAll();
@@ -365,6 +371,8 @@ function handleStart() {
         ? finished.intervals
         : [{ start: finished.start, end: finished.end }];
 
+    if (finished.isZeroDay) ints.length = 0;
+    finished.isZeroDay = false;
     ints.push({ start, end: null });
     finished.intervals = ints;
     finished.start = ints[0].start;
@@ -379,9 +387,9 @@ function handleStart() {
   }
 
   getData().push({
-    id: Date.now() + Math.random(),
+    id: crypto.randomUUID(),
     date: today(),
-    start, end: null, lunch: 0,
+    start, end: null, lunch: 0, deductedLunch: 0, breaks: [],
     intervals: [{ start, end: null }],
     active: true,
     onLunch: false,
@@ -406,8 +414,9 @@ function handleLunch() {
     e.onLunch = true;
     e.lunchStart = now;
   } else {
-    const lunchMinutes = minBetween(e.lunchStart, now);
+    const lunchMinutes = diffSec(e.lunchStart, now)/60;
     e.lunch = Math.max(0, Number(e.lunch) || 0) + lunchMinutes;
+    (e.breaks ||= []).push({start:e.lunchStart,end:now});
 
     e.intervals.push({ start: now, end: null });
     e.onLunch = false;
@@ -427,8 +436,9 @@ function handleFinish() {
   const now = stamp();
 
   if (e.onLunch) {
-    const lunchMinutes = minBetween(e.lunchStart, now);
+    const lunchMinutes = diffSec(e.lunchStart, now)/60;
     e.lunch = Math.max(0, Number(e.lunch) || 0) + lunchMinutes;
+    (e.breaks ||= []).push({start:e.lunchStart,end:now});
     e.onLunch = false;
     e.lunchStart = null;
   }
@@ -448,16 +458,19 @@ function handleFinish() {
 function openSettings() {
   $("normInput").value = getSettings().norm / 60;
 
-  [...$("workDays").options].forEach(o => {
-    o.selected = getSettings().workDays.includes(Number(o.value));
+  [...$("workDays").querySelectorAll("input")].forEach(o => {
+    o.checked = getSettings().workDays.includes(Number(o.value));
   });
 
+  const copies=recoveryCopies();
+  $("recoveryCopies").replaceChildren(...copies.map(copy=>new Option(copy.label,copy.id)));
+  $("recoverySection").hidden=!copies.length;
   $("settingsModal").classList.remove("hidden");
 }
 
 function handleSaveSettings() {
   const h = Number($("normInput").value);
-  const days = [...$("workDays").selectedOptions].map(o => Number(o.value));
+  const days = [...$("workDays").querySelectorAll("input:checked")].map(o => Number(o.value));
 
   if (!Number.isFinite(h) || h < 0 || h > 24 || !days.length) {
     alert("Укажите норму и хотя бы один рабочий день.");
@@ -472,8 +485,9 @@ function handleSaveSettings() {
 
 function handleClear() {
   if (confirm("Удалить все рабочие дни?")) {
+    if(!backupBeforeClear()) {alert("Удаление отменено: не удалось создать резервную копию.");return;}
     setData([]);
-    save();
+    if(!save()) return;
     $("settingsModal").classList.add("hidden");
     renderAll();
     renderCalendarGrid();
@@ -481,8 +495,6 @@ function handleClear() {
 }
 
 function handleExport() {
-  fixStaleActive();
-
   const list = getData()
     .filter(e => !e.active)
     .map(normalize)

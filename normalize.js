@@ -1,93 +1,35 @@
 import { displayTime, fmtTimer } from "./utils.js";
 import { getSettings } from "./storage.js";
-import { diffSec, minBetween, elapsedFromStart, stamp } from "./time.js";
+import { diffSec, elapsedFromStart, stamp } from "./time.js";
 
+function intervalsOf(e) {
+  return Array.isArray(e.intervals) && e.intervals.length ? e.intervals : [{start:e.start,end:e.end}];
+}
+function deduction(e) {
+  if (Number.isFinite(e.deductedLunch)) return Math.max(0,e.deductedLunch);
+  // Compatibility for callers and untouched legacy records; persistence migrates this explicitly.
+  return e.active || Object.hasOwn(e,"onLunch") || intervalsOf(e).length > 1 ? 0 : Math.max(0,Number(e.lunch)||0);
+}
+function workSeconds(e, live = false) {
+  return intervalsOf(e).reduce((sum, iv) => sum + (!iv?.start ? 0 : iv.end ? diffSec(iv.start,iv.end,e.date) : live && !e.onLunch ? elapsedFromStart(iv.start) : 0),0);
+}
 export function liveTimerSeconds(e) {
-  let totalSec = 0;
-
-  for (const iv of e.intervals || []) {
-    if (!iv?.start) continue;
-
-    if (iv.end) {
-      totalSec += diffSec(iv.start, iv.end, e.date);
-    } else if (!e.onLunch) {
-      totalSec += elapsedFromStart(iv.start);
-    }
-  }
-
-  return Math.max(0, totalSec);
+  return Math.max(0,workSeconds(e,e.active) - deduction(e)*60);
 }
-
 export function lunchTotalSeconds(e) {
-  let sec = (Math.max(0, Number(e.lunch) || 0)) * 60;
-
-  if (e.onLunch && e.lunchStart) {
-    sec += diffSec(e.lunchStart, stamp(), e.date);
-  }
-
-  return sec;
+  return Math.max(0,Number(e.lunch)||0)*60 + (e.onLunch && e.lunchStart ? diffSec(e.lunchStart,stamp(),e.date) : 0);
 }
-
 export function normalize(e) {
-  const settings = getSettings();
-
-  const intervals =
-    Array.isArray(e.intervals) && e.intervals.length
-      ? e.intervals
-      : [{ start: e.start, end: e.end }];
-
-  const gross = intervals.reduce((sum, i) => {
-    if (!i?.start || !i?.end) return sum;
-    return sum + minBetween(i.start, i.end);
-  }, 0);
-
-  const lunch = Math.max(0, Number(e.lunch) || 0);
-
-  const net =
-    intervals.length <= 1
-      ? Math.max(0, gross - lunch)
-      : gross;
-
-  return {
-    ...e,
-    intervals,
-    gross,
-    lunch,
-    net,
-    balance: net - settings.norm,
-    start: displayTime(intervals[0]?.start),
-    end: displayTime(intervals.at(-1)?.end)
-  };
+  const intervals = intervalsOf(e);
+  const gross = workSeconds(e,e.active)/60;
+  const lunch = lunchTotalSeconds(e)/60;
+  const net = Math.max(0,gross-deduction(e));
+  return {...e,intervals,gross,lunch,net,balance:net-getSettings().norm,start:displayTime(intervals[0]?.start),end:displayTime(intervals.at(-1)?.end)};
 }
-
 export function liveNormalized(e) {
-  const ints = [...(e.intervals || [])];
-  let gross = 0;
-
-  for (const i of ints) {
-    if (!i?.start) continue;
-
-    if (i.end) {
-      gross += diffSec(i.start, i.end, e.date) / 60;
-    } else {
-      gross += e.onLunch
-        ? 0
-        : elapsedFromStart(i.start) / 60;
-    }
-  }
-
-  let lunch = Math.max(0, Number(e.lunch) || 0);
-
-  if (e.onLunch && e.lunchStart) {
-    lunch += minBetween(e.lunchStart, stamp());
-  }
-
-  const net =
-    ints.length <= 1
-      ? Math.max(0, gross - lunch)
-      : gross;
-
-  return { gross, lunch, net };
+  const gross = workSeconds(e,true)/60;
+  const lunch = lunchTotalSeconds(e)/60;
+  return {gross,lunch,net:Math.max(0,gross-deduction(e))};
 }
 
 export function requiredMinutes(a, b) {

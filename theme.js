@@ -7,6 +7,7 @@ function applyTheme(theme) {
   const btn = $("themeToggle");
   if (btn) btn.textContent = theme === "dark" ? "☀️" : "🌙";
   localStorage.setItem(THEME_KEY, theme);
+  window.dispatchEvent(new CustomEvent("tracker:theme"));
 }
 
 export function initTheme() {

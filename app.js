@@ -1,34 +1,36 @@
-import { renderAll, tick } from "./render.js";
-import { fixStaleActive, setupHandlers } from "./handlers.js";
+import { setupDialogs } from "./dialogs.js";
+import { getSyncStatus, syncFromSupabase } from "./storage.js";
+import { renderAll, tick, renderStats } from "./render.js";
+import { setupHandlers } from "./handlers.js";
 import { initTheme } from "./theme.js";
 import { setupSupabaseAuth } from "./supabase-auth.js";
 import { initCalendarView, renderCalendarGrid } from "./calendar-view.js";
 
-console.log("[app] v10 loaded");
+console.log("[app] v11 loaded");
 
 window._renderCalendarGrid = renderCalendarGrid;
 
+window.addEventListener("tracker:theme",()=>{if(document.getElementById("statsScreen").classList.contains("active")) renderStats();});
 initTheme();
-fixStaleActive();
 setupHandlers();
+setupDialogs();
 initCalendarView();
 renderAll();
 tick();
 setupSupabaseAuth();
 
+window.addEventListener("tracker:change",()=>{
+  renderAll(); renderCalendarGrid();
+  const status=document.getElementById("saveStatus");
+  if(status) status.textContent=getSyncStatus();
+});
+document.getElementById("saveStatus").textContent=getSyncStatus();
+window.addEventListener("tracker:account",()=>{
+  for(const modal of document.querySelectorAll(".modal")) modal.classList.add("hidden");
+});
+document.getElementById("retrySync").onclick=()=>void syncFromSupabase();
 setInterval(tick, 1000);
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker
-    .register("sw.js")
-    .then(reg => {
-      if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
-      reg.addEventListener("updatefound", () => {
-        const sw = reg.installing;
-        if (sw) sw.addEventListener("statechange", () => {
-          if (sw.state === "activated") window.location.reload();
-        });
-      });
-    })
-    .catch(() => {});
+  navigator.serviceWorker.register("sw.js").catch(error=>console.warn("Service worker:",error));
 }

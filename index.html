@@ -7,11 +7,10 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>Рабочее время</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='52' font-size='52'%3E⏱%3C/text%3E%3C/svg%3E">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#f2f2f7">
 <link rel="stylesheet" href="styles.css">
-<link href="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6/index.global.min.css" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/@fullcalendar/daygrid@6/index.global.min.css" rel="stylesheet">
 </head>
 
 <body>
@@ -36,11 +35,11 @@
   </header>
 
   <div class="tabs">
-    <button class="tab active" data-screen="calendar">
+    <button class="tab" data-screen="calendar">
       Календарь
     </button>
 
-    <button class="tab" data-screen="today">
+    <button class="tab active" data-screen="today">
       Трекер
     </button>
 
@@ -53,7 +52,8 @@
     </button>
   </div>
 
-  <div id="calendarScreen" class="screen active">
+  <div id="saveStatus" class="save-status" role="status">Сохранено локально</div>
+  <div id="calendarScreen" class="screen">
 
     <div class="card fc-card">
       <div id="fullCalendar"></div>
@@ -80,7 +80,7 @@
 
   </div>
 
-  <div id="todayScreen" class="screen">
+  <div id="todayScreen" class="screen active">
 
     <div class="card hero">
 
@@ -93,6 +93,7 @@
         <span id="timerCaption" class="muted"></span>
       </div>
 
+      <div class="timer-label">Отработано за смену</div>
       <div id="timer" class="timer">
         00:00:00
       </div>
@@ -142,7 +143,7 @@
       </div>
 
       <div class="card metric">
-        <span>На работе</span>
+        <span>Рабочие интервалы</span>
         <strong id="grossView">0:00</strong>
       </div>
 
@@ -269,6 +270,7 @@
         <div class="month-controls">
 
           <button
+            aria-label="Предыдущий месяц"
             id="prevMonth"
             class="ghost"
           >
@@ -278,6 +280,7 @@
           <span id="monthLabel" class="month-label"></span>
 
           <button
+            aria-label="Следующий месяц"
             id="nextMonth"
             class="ghost"
           >
@@ -298,7 +301,7 @@
               <th>Начало</th>
               <th>Конец</th>
               <th>Обед</th>
-              <th>На работе</th>
+              <th>Интервалы</th>
               <th>Отработано</th>
               <th>Баланс</th>
               <th></th>
@@ -375,6 +378,7 @@
           >
         </label>
 
+        <label class="checkbox-label"><input type="checkbox" id="mNextDay"> Конец на следующий день</label>
         <button
           type="submit"
           class="primary"
@@ -412,7 +416,7 @@
       <h2>РЕДАКТИРОВАНИЕ</h2>
 
       <button
-        class="ghost closeEdit"
+        aria-label="Закрыть редактор" class="ghost closeEdit"
       >
         ✕
       </button>
@@ -454,6 +458,8 @@
         >
       </label>
 
+      <label class="checkbox-label"><input type="checkbox" id="editDeductLunch"> Вычитать обед из интервалов</label>
+      <p class="hint">Для трекера перерывы уже исключены. Отметьте, если обед входит в указанные интервалы.</p>
       <button
         type="button"
         id="addIntervalBtn"
@@ -473,7 +479,7 @@
 
         <button
           type="button"
-          class="ghost closeEdit"
+          aria-label="Закрыть редактор" class="ghost closeEdit"
         >
           Отмена
         </button>
@@ -504,6 +510,7 @@
       <h2>Настройки</h2>
 
       <button
+        aria-label="Закрыть настройки"
         id="closeSettings"
         class="ghost"
       >
@@ -528,45 +535,18 @@
 
       </label>
 
-      <label>
-        Рабочие дни
-
-        <select
-          id="workDays"
-          multiple
-        >
-
-          <option value="1">
-            Понедельник
-          </option>
-
-          <option value="2">
-            Вторник
-          </option>
-
-          <option value="3">
-            Среда
-          </option>
-
-          <option value="4">
-            Четверг
-          </option>
-
-          <option value="5">
-            Пятница
-          </option>
-
-          <option value="6">
-            Суббота
-          </option>
-
-          <option value="0">
-            Воскресенье
-          </option>
-
-        </select>
-
-      </label>
+      <fieldset id="workDays" class="day-picker">
+        <legend>Рабочие дни</legend>
+        <div class="day-options">
+          <label><input type="checkbox" value="1"><span>Пн</span></label>
+          <label><input type="checkbox" value="2"><span>Вт</span></label>
+          <label><input type="checkbox" value="3"><span>Ср</span></label>
+          <label><input type="checkbox" value="4"><span>Чт</span></label>
+          <label><input type="checkbox" value="5"><span>Пт</span></label>
+          <label><input type="checkbox" value="6"><span>Сб</span></label>
+          <label><input type="checkbox" value="0"><span>Вс</span></label>
+        </div>
+      </fieldset>
 
     </div>
 
@@ -620,6 +600,16 @@
       </div>
     </div>
 
+    <div class="settings-section">
+      <h3>Резервная копия</h3>
+      <button id="backupBtn" class="secondary">Скачать JSON</button>
+      <label>Восстановить из JSON<input id="importBackup" type="file" accept="application/json,.json"></label>
+      <div id="recoverySection" hidden>
+        <label>Сохранённые копии<select id="recoveryCopies"></select></label>
+        <button id="downloadRecovery" class="secondary">Скачать выбранную копию</button>
+      </div>
+      <button id="retrySync" class="secondary">Повторить синхронизацию</button>
+    </div>
     <div class="modal-actions">
 
       <button
@@ -658,7 +648,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/daygrid@6/index.global.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/interaction@6/index.global.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6/locales-all.global.min.js"></script>
-<script type="module" src="app.js?v=10"></script>
+<script type="module" src="app.js?v=11"></script>
 
 </body>
 </html>

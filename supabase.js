@@ -3,6 +3,8 @@ const SB_KEY_KEY = "workTimeSupabaseKey";
 
 let client = null;
 let userId = null;
+let subscription = null;
+let clientGeneration = 0;
 
 function getConfig() {
   return {
@@ -12,6 +14,7 @@ function getConfig() {
 }
 
 export function setConfig(url, key) {
+  resetClient();
   localStorage.setItem(SB_URL_KEY, url);
   localStorage.setItem(SB_KEY_KEY, key);
 }
@@ -19,8 +22,15 @@ export function setConfig(url, key) {
 export function clearConfig() {
   localStorage.removeItem(SB_URL_KEY);
   localStorage.removeItem(SB_KEY_KEY);
-  client = null;
-  userId = null;
+  resetClient();
+}
+
+function resetClient() {
+  subscription?.unsubscribe();
+  subscription=null;
+  clientGeneration++;
+  client=null;
+  userId=null;
 }
 
 export function isConfigured() {
@@ -46,13 +56,18 @@ export async function initSupabase(onAuthChange) {
   const sb = getClient();
   if (!sb) return null;
 
-  const { data: { session } } = await sb.auth.getSession();
-  userId = session?.user?.id || null;
-
-  sb.auth.onAuthStateChange((_event, session) => {
-    userId = session?.user?.id || null;
-    if (onAuthChange) onAuthChange(userId);
-  });
+  const generation=clientGeneration;
+  subscription?.unsubscribe();
+  const {data,error}=await sb.auth.getSession();
+  if(generation!==clientGeneration) return null;
+  if(error) throw error;
+  userId=data.session?.user?.id || null;
+  subscription=sb.auth.onAuthStateChange((_event,session)=>{
+    if(generation!==clientGeneration) return;
+    userId=session?.user?.id || null;
+    // Supabase warns against awaiting API calls inside its auth callback.
+    setTimeout(()=>{if(generation===clientGeneration && onAuthChange) void onAuthChange(userId);},0);
+  }).data.subscription;
 
   return userId;
 }
@@ -86,45 +101,39 @@ export async function signUp(email, password) {
 export async function signOut() {
   const sb = getClient();
   if (!sb) return;
-  await sb.auth.signOut();
+  const {error}=await sb.auth.signOut();
+  if(error) throw error;
   userId = null;
 }
 
 export async function syncDown() {
-  const sb = getClient();
-  if (!sb || !userId) return null;
-
+  const sb=getClient();
+  const uid=userId;
+  if(!sb || !uid) return {status:'error',error:'Нет авторизованного аккаунта'};
   try {
-    const { data, error } = await sb
-      .from("tracker_sync")
-      .select("payload")
-      .eq("sync_code", userId)
-      .maybeSingle();
-
-    if (error) {
-      console.warn("Supabase syncDown error:", error);
-      return null;
-    }
-
-    return data?.payload || null;
-  } catch (e) {
-    console.warn("Supabase syncDown exception:", e);
-    return null;
-  }
+    const {data,error}=await sb.from('tracker_sync').select('payload, updated_at').eq('sync_code',uid).maybeSingle();
+    if(error) return {status:'error',error:error.message};
+    return data ? {status:'data',payload:data.payload,updatedAt:data.updated_at ?? null} : {status:'empty'};
+  } catch(error) { return {status:'error',error:error.message}; }
 }
 
-export async function syncUp(payload) {
-  const sb = getClient();
-  if (!sb || !userId) return;
-
+export async function syncUp(payload, previous) {
+  const sb=getClient();
+  const uid=userId;
+  if(!sb || !uid || !previous || previous.status==='error') return {status:'error',error:'Не подтверждено чтение облачной копии'};
   try {
-    await sb
-      .from("tracker_sync")
-      .upsert(
-        { sync_code: userId, payload, updated_at: new Date().toISOString() },
-        { onConflict: "sync_code" }
-      );
-  } catch (e) {
-    console.warn("Supabase syncUp exception:", e);
-  }
+    const previousMs=Date.parse(previous.updatedAt);
+    const updatedAt=new Date(Math.max(Date.now(),Number.isFinite(previousMs)?previousMs:0)+1).toISOString();
+    const row={sync_code:uid,payload,updated_at:updatedAt};
+    let query;
+    if(previous.status==='empty') query=sb.from('tracker_sync').insert(row);
+    else {
+      query=sb.from('tracker_sync').update(row).eq('sync_code',uid);
+      query=previous.updatedAt===null ? query.is('updated_at',null) : query.eq('updated_at',previous.updatedAt);
+    }
+    const {data,error}=await query.select('sync_code');
+    if(error) return error.code==='23505' ? {status:'conflict'} : {status:'error',error:error.message};
+    if(!data?.length) return {status:'conflict'};
+    return {status:'saved'};
+  } catch(error) { return {status:'error',error:error.message}; }
 }

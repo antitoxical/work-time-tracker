@@ -1,7 +1,6 @@
 import { $ } from "./utils.js";
-import { syncFromSupabase, setData, getData, save } from "./storage.js";
+import { syncFromSupabase, switchAccount, getSyncStatus } from "./storage.js";
 import { renderAll } from "./render.js";
-import { fixStaleActive } from "./handlers.js";
 import {
   isConfigured,
   setConfig,
@@ -40,8 +39,8 @@ function updateUI() {
   authDiv.style.display = "";
 
   if (getUserId()) {
-    statusEl.textContent = "✓ Синхронизация включена";
-    statusEl.className = "auth-status connected";
+    statusEl.textContent = getSyncStatus();
+    statusEl.className = `auth-status ${getSyncStatus().startsWith("Ошибка") ? "disconnected" : "connected"}`;
     formEl.style.display = "none";
     actionsEl.style.display = "";
   } else {
@@ -53,18 +52,15 @@ function updateUI() {
 }
 
 async function handleAuthChange(uid) {
-  if (uid) {
+  switchAccount(uid);
+  renderAll();
+  renderCalendarGrid();
+  if(uid) {
     msg("Синхронизация данных...");
-    const changed = await syncFromSupabase();
-    if (changed) {
-      fixStaleActive();
-      renderAll();
-      renderCalendarGrid();
-      msg("Данные синхронизированы", false);
-    } else {
-      save();
-      msg("");
-    }
+    await syncFromSupabase();
+    renderAll();
+    renderCalendarGrid();
+    msg(getSyncStatus(),getSyncStatus().startsWith("Ошибка"));
   }
   updateUI();
 }
@@ -94,14 +90,8 @@ export function setupSupabaseAuth() {
 
     const uid = await initSupabase(handleAuthChange);
 
-    if (uid) {
-      msg("Синхронизация данных...");
-      const changed = await syncFromSupabase();
-      if (changed) { fixStaleActive(); renderAll(); renderCalendarGrid(); }
-      msg("Подключено и синхронизировано", false);
-    } else {
-      msg("Подключено. Войдите для синхронизации.", false);
-    }
+    await handleAuthChange(uid);
+    if (!uid) msg("Подключено. Войдите для синхронизации.", false);
 
     updateUI();
   };
@@ -156,6 +146,9 @@ export function setupSupabaseAuth() {
   $("authSignOut").onclick = async () => {
     await signOut();
     clearConfig();
+    switchAccount(null);
+    renderAll();
+    renderCalendarGrid();
     $("sbUrl").value = "";
     $("sbKey").value = "";
     $("authPassword").value = "";
@@ -163,17 +156,18 @@ export function setupSupabaseAuth() {
     updateUI();
   };
 
+  for(const id of ['sbSaveConfig','authSignIn','authSignUp','authSignOut']) {
+    const button=$(id), action=button.onclick;
+    button.onclick=async()=>{
+      button.disabled=true;
+      try {await action();}
+      catch(error) {msg(error.message || "Не удалось выполнить запрос",true);}
+      finally {button.disabled=false;updateUI();}
+    };
+  }
+  window.addEventListener('tracker:change',updateUI);
   if (isConfigured()) {
-    initSupabase(handleAuthChange).then(uid => {
-      if (uid) {
-        syncFromSupabase().then(changed => {
-          if (changed) { fixStaleActive(); renderAll(); renderCalendarGrid(); }
-          updateUI();
-        });
-      } else {
-        updateUI();
-      }
-    });
+    initSupabase(handleAuthChange).then(handleAuthChange).catch(error=>msg(error.message,true));
   } else {
     updateUI();
   }

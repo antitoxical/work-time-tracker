@@ -12,12 +12,8 @@ export function currentMonth() {
   return today().slice(0, 7);
 }
 
-function nowHMSS(d = new Date()) {
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
 export function stamp(d = new Date()) {
-  return `${dateKey(d)}T${nowHMSS(d)}`;
+  return d.toISOString();
 }
 
 export function parseStamp(t, fallbackDate) {
@@ -65,7 +61,8 @@ export function diffSec(a, b, dateHint) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return 0;
 
   let diff = Math.floor((end - start) / 1000);
-  if (diff < 0) diff += 86400;
+  if (diff < 0 && !String(a).includes("T") && !String(b).includes("T")) diff += 86400;
+  if (diff < 0) return 0;
 
   return diff;
 }
@@ -112,6 +109,5 @@ export function periodBounds(type) {
 }
 
 export function inBounds(date, a, b) {
-  const d = new Date(date + "T12:00:00");
-  return d >= a && d <= b;
+  return date >= dateKey(a) && date <= dateKey(b);
 }
