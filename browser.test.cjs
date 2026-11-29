@@ -106,6 +106,79 @@ const instant=hour=>new Date(`2026-10-12T${hour}:00Z`);
   count++;console.log('PASS calendar mark/edit/delete refreshes detail and history');
   await manualContext.close();
 
+  const exportContext=await browser.newContext({timezoneId:'Europe/Minsk'});
+  const exportPage=await newPage(exportContext);
+  await exportPage.clock.install({time:instant('15:00')});
+  await exportPage.addInitScript(()=>{
+   const entry=(id,date,start='09:00',end='17:00',lunch=0)=>({id,date,start,end,lunch,active:false});
+   localStorage.setItem('workTimeTrackerV3',JSON.stringify([
+    entry('november','2026-11-01'),
+    entry('october-later','2026-10-20','09:00','15:00',60),
+    entry('september','2026-09-30'),
+    entry('october-earlier','2026-10-12','09:00','17:00',60),
+    entry('last-year','2025-10-12'),
+    entry('night','2026-10-31','22:00','06:00'),
+    {...entry('active','2026-10-22','09:00',null),active:true},
+    {...entry('zero','2026-10-21','09:00','09:00'),isZeroDay:true}
+   ]));
+  });
+  await exportPage.goto(BASE,{waitUntil:'networkidle'});
+  const beforeExport=await state(exportPage);
+  await exportPage.locator('[data-screen="history"]').click();
+  await exportPage.locator('#prevMonth').click();
+  await exportPage.locator('#settingsBtn').click();
+  assert.equal(await exportPage.locator('#exportMonth').inputValue(),'2026-09');
+  async function exportCsv(month) {
+   await exportPage.locator('#exportMonth').fill(month);
+   const pending=exportPage.waitForEvent('download');
+   await exportPage.locator('#exportBtn').click();
+   const download=await pending;
+   assert.equal(download.suggestedFilename(),`work-time-${month}.csv`);
+   const csv=fs.readFileSync(await download.path(),'utf8');
+   assert.equal(csv.charCodeAt(0),0xFEFF);
+   return csv;
+  }
+  const september=await exportCsv('2026-09');
+  assert.match(september,/"2026-09-30"/);
+  assert.doesNotMatch(september,/2026-10|2026-11|2025-10/);
+  const october=await exportCsv('2026-10');
+  assert.deepEqual(october.split('\n').slice(1,5).map(line=>line.split(';')[0]),['"2026-10-12"','"2026-10-20"','"2026-10-21"','"2026-10-31"']);
+  assert.match(october,/"2026-10 — итого";"";"";"";"20:00";""/);
+  assert.match(october,/"2026-10 — среднее\/день";"";"";"";"5:00";""/);
+  assert.doesNotMatch(october,/2026-09|2026-11|2025-10|2026-10-22/);
+  const november=await exportCsv('2026-11');
+  assert.match(november,/"2026-11-01"/);
+  assert.doesNotMatch(november,/2026-10/);
+  const lastYear=await exportCsv('2025-10');
+  assert.match(lastYear,/"2025-10-12"/);
+  assert.doesNotMatch(lastYear,/2026-/);
+  let unexpectedDownloads=0;
+  const countDownload=()=>unexpectedDownloads++;
+  exportPage.on('download',countDownload);
+  await exportPage.locator('#exportMonth').fill('2027-01');
+  const emptyDialog=exportPage.waitForEvent('dialog');
+  const emptyClick=exportPage.locator('#exportBtn').click();
+  const dialog=await emptyDialog;
+  assert.match(dialog.message(),/нет завершённых записей/);
+  await dialog.accept();
+  await emptyClick;
+  await exportPage.locator('#exportMonth').fill('');
+  await exportPage.locator('#exportBtn').click();
+  assert.equal(await exportPage.locator('#exportMonth').evaluate(input=>input.validity.valueMissing),true);
+  assert.equal(unexpectedDownloads,0);
+  exportPage.off('download',countDownload);
+  assert.deepEqual(await state(exportPage),beforeExport);
+  const backupPending=exportPage.waitForEvent('download');
+  await exportPage.locator('#backupBtn').click();
+  const backupDownload=await backupPending;
+  assert.equal(JSON.parse(fs.readFileSync(await backupDownload.path(),'utf8')).records.length,8);
+  await exportPage.locator('#closeSettings').click();
+  await exportPage.locator('#nextMonth').click();
+  await exportPage.locator('#settingsBtn').click();
+  assert.equal(await exportPage.locator('#exportMonth').inputValue(),'2026-10');
+  await exportContext.close();
+  count++;console.log('PASS monthly CSV: history default, year/month filter, totals, night/active/zero days, empty selection, full JSON backup and unchanged records');
+
   for(const width of [390,600,820,1280]) for(const theme of ['light','dark']) {
    const ctx=await browser.newContext({viewport:{width,height:900},timezoneId:'Europe/Minsk',colorScheme:theme});
    const page=await newPage(ctx);
@@ -130,6 +203,9 @@ const instant=hour=>new Date(`2026-10-12T${hour}:00Z`);
    await page.locator('#normInput').focus();await page.keyboard.press('Shift+Tab');
    assert.ok(await page.evaluate(()=>document.getElementById('settingsModal').contains(document.activeElement)));
    await page.screenshot({path:`${output}/${width}-${theme}-settings.png`,fullPage:true});
+   await page.locator('#exportMonth').scrollIntoViewIfNeeded();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${width}/${theme}: export controls overflow`);
+   await page.screenshot({path:`${output}/${width}-${theme}-export.png`,fullPage:true});
    await page.keyboard.press('Escape');assert.equal(await page.locator('#settingsModal').getAttribute('class'),'modal hidden');
    assert.equal(await page.evaluate(()=>document.querySelector('.app').inert),false);
    assert.equal(await page.evaluate(()=>document.activeElement.id),'settingsBtn');

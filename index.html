@@ -610,6 +610,12 @@
       </div>
       <button id="retrySync" class="secondary">Повторить синхронизацию</button>
     </div>
+    <div class="settings-section">
+      <h3>Экспорт CSV</h3>
+      <label>Месяц<input id="exportMonth" type="month" required></label>
+      <p class="hint">Только завершённые записи за выбранный месяц. По умолчанию выбран месяц из истории.</p>
+      <button id="exportBtn" class="secondary" type="button">Экспорт CSV за месяц</button>
+    </div>
     <div class="modal-actions">
 
       <button
@@ -617,13 +623,6 @@
         class="primary"
       >
         Сохранить
-      </button>
-
-      <button
-        id="exportBtn"
-        class="secondary"
-      >
-        Экспорт CSV
       </button>
 
       <button

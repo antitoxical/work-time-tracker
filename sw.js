@@ -1,4 +1,4 @@
-const CACHE = 'work-time-v19';
+const CACHE = 'work-time-v20';
 const ASSETS = ['./', './index.html', './styles.css', './app.js?v=11', './utils.js', './storage.js', './records.js', './dialogs.js', './time.js', './normalize.js', './render.js', './handlers.js', './theme.js', './supabase.js', './supabase-auth.js', './calendar-view.js', './manifest.json'];
 self.addEventListener('install', event => {
   // Keep the previous usable cache if installation cannot finish.

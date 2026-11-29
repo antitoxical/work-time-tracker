@@ -457,6 +457,7 @@ function handleFinish() {
 
 function openSettings() {
   $("normInput").value = getSettings().norm / 60;
+  $("exportMonth").value = getMonth();
 
   [...$("workDays").querySelectorAll("input")].forEach(o => {
     o.checked = getSettings().workDays.includes(Number(o.value));
@@ -495,10 +496,18 @@ function handleClear() {
 }
 
 function handleExport() {
+  const monthInput = $("exportMonth");
+  if (!monthInput.reportValidity()) return;
+  const month = monthInput.value;
   const list = getData()
-    .filter(e => !e.active)
+    .filter(e => !e.active && e.date?.slice(0, 7) === month)
     .map(normalize)
     .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (!list.length) {
+    alert("За выбранный месяц нет завершённых записей для экспорта.");
+    return;
+  }
 
   const header = ["Дата", "Интервалы", "Обед", "На работе", "Отработано", "Баланс"];
 
@@ -508,17 +517,11 @@ function handleExport() {
     fmt(e.lunch), fmt(e.gross), fmt(e.net), signed(e.balance)
   ]);
 
-  const months = [...new Set(list.map(e => e.date.slice(0, 7)))];
-  const summaryRows = [];
-
-  for (const m of months) {
-    const entries = list.filter(e => e.date.startsWith(m));
-    const total = entries.reduce((s, e) => s + e.net, 0);
-    const avg = entries.length ? total / entries.length : 0;
-    const label = `${m} — итого`;
-    summaryRows.push([label, "", "", "", fmt(total), ""]);
-    summaryRows.push([`${m} — среднее/день`, "", "", "", fmt(avg), ""]);
-  }
+  const total = list.reduce((s, e) => s + e.net, 0);
+  const summaryRows = [
+    [`${month} — итого`, "", "", "", fmt(total), ""],
+    [`${month} — среднее/день`, "", "", "", fmt(total / list.length), ""]
+  ];
 
   const rows = [header, ...dataRows, [], ...summaryRows];
 
@@ -533,7 +536,7 @@ function handleExport() {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = `work-time-export.csv`;
+  a.download = `work-time-${month}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
